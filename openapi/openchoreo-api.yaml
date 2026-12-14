@@ -4321,7 +4321,11 @@ paths:
     post:
       operationId: createComponentRelease
       summary: Create component release
-      description: Creates a new component release within a namespace.
+      description: >-
+        Creates a new component release within a namespace. The submitted componentType and
+        traits snapshots must match the ComponentType and Traits the owning component currently
+        references; a release whose snapshot does not match the live types is rejected (422).
+        Generate the release from the component to obtain a matching snapshot.
       tags: [ComponentReleases]
       parameters:
         - $ref: '#/components/parameters/NamespaceNameParam'
@@ -5388,7 +5392,11 @@ paths:
     post:
       operationId: createProjectRelease
       summary: Create project release
-      description: Creates a new project release within a namespace. Normally cut by the Project controller; exposed here for offline emit parity.
+      description: >-
+        Creates a new project release within a namespace. Normally cut by the Project controller.
+        A release submitted directly must carry the (Cluster)ProjectType spec the owning project
+        currently references, including the defaults the API server applies, so take it from the live
+        type rather than hand-authoring it; a snapshot that does not match the live type is rejected (422).
       tags: [ProjectReleases]
       parameters:
         - $ref: '#/components/parameters/NamespaceNameParam'
@@ -5407,6 +5415,8 @@ paths:
                 $ref: '#/components/schemas/ProjectRelease'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -5942,7 +5952,11 @@ paths:
     post:
       operationId: createResourceRelease
       summary: Create resource release
-      description: Creates a new resource release within a namespace. Normally cut by the Resource controller; exposed here for offline emit (e.g. `occ resource generate` in v1.2).
+      description: >-
+        Creates a new resource release within a namespace. Normally cut by the Resource controller.
+        A release submitted directly must carry the (Cluster)ResourceType spec the owning resource
+        currently references, including the defaults the API server applies, so take it from the live
+        type rather than hand-authoring it; a snapshot that does not match the live type is rejected (422).
       tags: [ResourceReleases]
       parameters:
         - $ref: '#/components/parameters/NamespaceNameParam'
@@ -5961,6 +5975,8 @@ paths:
                 $ref: '#/components/schemas/ResourceRelease'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -6682,6 +6698,84 @@ paths:
   # =============================================================================
   # Deployment Pipeline Endpoints
   # =============================================================================
+
+  /api/v1/namespaces/{namespaceName}/endpointreleasebindings/{endpointReleaseBindingName}/k8sresources/tree:
+    get:
+      operationId: getEndpointReleaseBindingK8sResourceTree
+      summary: Get K8s resource tree for an endpoint release binding
+      description: Returns a hierarchical view of all live Kubernetes resources deployed by the releases owned by this endpoint release binding, such as its routes and policies.
+      tags: [EndpointReleaseBindings]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceNameParam'
+        - $ref: '#/components/parameters/EndpointReleaseBindingNameParam'
+      responses:
+        '200':
+          description: K8s resource tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/K8sResourceTreeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/namespaces/{namespaceName}/endpointreleasebindings/{endpointReleaseBindingName}/k8sresources/events:
+    get:
+      operationId: getEndpointReleaseBindingK8sResourceEvents
+      summary: Get K8s resource events for an endpoint release binding
+      description: Returns Kubernetes events for a specific resource in the endpoint release binding's resource tree.
+      tags: [EndpointReleaseBindings]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceNameParam'
+        - $ref: '#/components/parameters/EndpointReleaseBindingNameParam'
+        - name: group
+          in: query
+          required: false
+          description: API group of the resource (empty string or omitted for core resources)
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: true
+          description: API version of the resource (e.g. v1)
+          schema:
+            type: string
+        - name: kind
+          in: query
+          required: true
+          description: Kind of the resource
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: true
+          description: Name of the resource
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Resource events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceEventsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /api/v1/namespaces/{namespaceName}/deploymentpipelines:
     get:
@@ -12526,6 +12620,131 @@ components:
           maximum: 1000000
           default: 1
           example: 90
+        match:
+          $ref: '#/components/schemas/EndpointMatch'
+        mirror:
+          $ref: '#/components/schemas/EndpointMirror'
+      # A backend with mirror only receives copies: its weight is set to 0
+      # and it has no match.
+      not:
+        anyOf:
+          - required: [mirror, match]
+          - required: [mirror]
+            not:
+              required: [weight]
+          - required: [mirror, weight]
+            properties:
+              weight:
+                minimum: 1
+
+    EndpointMatch:
+      type: object
+      description: |
+        Conditions a request must meet to go to this backend before any weighted
+        split. All set conditions must hold. A backend with a match gets the
+        requests that meet it in addition to its weighted share.
+      # At least one of path, headers or cookies. Written as not-not-anyOf
+      # because oapi-codegen turns a top-level anyOf into a union type.
+      not:
+        not:
+          anyOf:
+            - required: [path]
+            - required: [headers]
+            - required: [cookies]
+      properties:
+        path:
+          $ref: '#/components/schemas/EndpointPathMatch'
+        headers:
+          type: array
+          description: Headers the request must carry.
+          minItems: 1
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/EndpointHeaderMatch'
+        cookies:
+          type: array
+          description: Cookies the request must carry, by exact value.
+          minItems: 1
+          maxItems: 1
+          items:
+            $ref: '#/components/schemas/EndpointCookieMatch'
+
+    EndpointPathMatch:
+      type: object
+      description: A path condition, relative to where the Endpoint is served.
+      required:
+        - value
+      properties:
+        type:
+          type: string
+          description: How the path is compared.
+          enum: [PathPrefix, Exact]
+          default: PathPrefix
+        value:
+          type: string
+          description: The path, relative to where the Endpoint is served.
+          maxLength: 1024
+          pattern: '^/[^?#]*$'
+          example: /next
+
+    EndpointHeaderMatch:
+      type: object
+      description: A header condition.
+      required:
+        - name
+        - value
+      properties:
+        name:
+          type: string
+          description: Header name, case-insensitive. An HTTP token, as the Endpoint CRD requires.
+          minLength: 1
+          maxLength: 256
+          pattern: '^[A-Za-z0-9!#$%&''*+\-.^_\x60|~]+$'
+          example: x-canary
+        type:
+          type: string
+          description: How the value is compared.
+          enum: [Exact, RegularExpression]
+          default: Exact
+        value:
+          type: string
+          description: The expected value, or an RE2 regular expression.
+          maxLength: 4096
+          example: "true"
+
+    EndpointCookieMatch:
+      type: object
+      description: A cookie condition, by exact value.
+      required:
+        - name
+        - value
+      properties:
+        name:
+          type: string
+          description: Cookie name.
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          example: group
+        value:
+          type: string
+          description: Exact cookie value.
+          pattern: '^[A-Za-z0-9_.-]{1,128}$'
+          example: b
+
+    EndpointMirror:
+      type: object
+      description: |
+        Copies a share of the requests to this backend. Its answers are discarded.
+        A mirror backend has weight 0 and no match.
+      required:
+        - percent
+      properties:
+        percent:
+          type: integer
+          format: int32
+          description: Percent of the requests to copy, from 0 to 100.
+          minimum: 0
+          maximum: 100
+          example: 10
 
     EndpointComponentBackend:
       type: object
@@ -12784,6 +13003,43 @@ components:
           type: object
           description: Per-environment values for EndpointType.spec.environmentConfigs.
           additionalProperties: true
+        backendOverrides:
+          type: array
+          description: |
+            Environment-specific weight and mirror share for the release's backends,
+            matched by name. Entries for a backend the pinned release does not have
+            are ignored and reported in the BackendOverridesApplied condition.
+          items:
+            $ref: '#/components/schemas/EndpointBackendOverride'
+
+    EndpointBackendOverride:
+      type: object
+      description: >-
+        Environment-specific values for one backend. A mirror only receives copies, so set
+        weight or mirror, not both, and match or mirror, not both.
+      required:
+        - name
+      not:
+        anyOf:
+          - required: [weight, mirror]
+          - required: [match, mirror]
+      properties:
+        name:
+          type: string
+          description: Name of the backend in the release.
+          minLength: 1
+          example: canary
+        weight:
+          type: integer
+          format: int32
+          description: Replaces the release's weight for this backend in this environment. When any backend has a weight override, a backend without one gets 0 there.
+          minimum: 0
+          maximum: 1000000
+          example: 25
+        match:
+          $ref: '#/components/schemas/EndpointMatch'
+        mirror:
+          $ref: '#/components/schemas/EndpointMirror'
 
     EndpointTypeURLs:
       type: object
@@ -12953,6 +13209,8 @@ components:
           format: int32
           description: Effective weight applied to this backend.
           example: 90
+        mirror:
+          $ref: '#/components/schemas/EndpointMirror'
         resolved:
           type: boolean
           description: Whether the backend was found and can receive traffic in this environment.
@@ -12976,7 +13234,7 @@ components:
           description: When the controller first observed the binding's current spec, such as a new endpointRelease being deployed.
         conditions:
           type: array
-          description: Latest available observations of the binding's state. Includes BackendsResolved, Synced, ResourcesReady, URLsResolved, Ready (aggregate), and Finalizing.
+          description: Latest available observations of the binding's state. Includes BackendsResolved, BackendOverridesApplied, Synced, ResourcesReady, URLsResolved, Ready (aggregate), and Finalizing.
           items:
             $ref: '#/components/schemas/Condition'
         backends:
@@ -13026,10 +13284,9 @@ components:
       properties:
         owner:
           type: object
-          description: Owner identifies the component and project this RenderedRelease belongs to
+          description: Owner identifies the project and the component, resource or endpoint this RenderedRelease belongs to
           required:
             - projectName
-            - componentName
           properties:
             projectName:
               type: string
@@ -13037,8 +13294,16 @@ components:
               example: my-project
             componentName:
               type: string
-              description: Name of the component
+              description: Name of the component, set when a ReleaseBinding owns the RenderedRelease
               example: api-service
+            resourceName:
+              type: string
+              description: Name of the resource, set when a ResourceReleaseBinding owns the RenderedRelease
+              example: orders-db
+            endpointName:
+              type: string
+              description: Name of the endpoint, set when an EndpointReleaseBinding owns the RenderedRelease
+              example: orders-api
         environmentName:
           type: string
           description: Target environment for this rendered release
